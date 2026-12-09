@@ -136,7 +136,7 @@ No body. Clears the current session.
 
 ## ⚙️ Configuration
 
-The app reads its configuration from a `.env` file in the project root. Required variables (fill in your own values — **never commit real secrets**):
+The app reads its configuration from a `.env` file in the project root. A template with all variable names is provided in [`.env.example`](.env.example) — copy it to `.env` and fill in your own values (**never commit real secrets**; `.env` is git-ignored):
 
 | Variable               | Description                                   |
 |------------------------|-----------------------------------------------|
@@ -163,7 +163,8 @@ The app reads its configuration from a `.env` file in the project root. Required
 git clone https://github.com/faxriddinprof/OTP-Authentication-API.git
 cd OTP-Authentication-API
 
-# Create .env with the variables listed above
+# Create .env from the template and fill in your own values
+cp .env.example .env
 
 make build      # docker compose build
 make up         # start postgres, redis, web, celery
@@ -193,7 +194,8 @@ python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
 
-# Create .env with the variables listed above
+# Create .env from the template and fill in your own values
+cp .env.example .env
 
 python manage.py migrate
 python manage.py runserver
