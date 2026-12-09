@@ -7,3 +7,6 @@ db.sqlite3
 pycache/
 *.log
 pyc/
+
+# Environment variables
+.env
