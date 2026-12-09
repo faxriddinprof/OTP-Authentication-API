@@ -1,165 +1,216 @@
 # OTP Authentication API
 
-REST API for user registration and authentication with email OTP verification using Django, Redis, and Celery.
+A REST API for user registration and login with **email OTP (one-time password) verification**, built with Django REST Framework, Redis, Celery and PostgreSQL.
 
-## 🛠 Tech Stack
+## 📌 What it does
 
-- Django 6.0.6 + Django REST Framework
-- Redis (caching, sessions, message broker)
-- Celery (async tasks)
-- SQLite (development)
-- SMTP email integration
+- A user registers with a name, email and password.
+- The API generates a **6-digit OTP**, stores it in Redis and emails it asynchronously via Celery.
+- Registration data is held **temporarily in Redis** — the user is written to the database **only after the OTP is verified**.
+- Verified users can log in; sessions are stored in Redis.
+- Built-in protection against abuse: request throttling, OTP attempt limits and resend cooldowns.
 
-## 📁 Project Structure
+### Authentication flow
 
 ```
-src/apps/users/
-├── api/
-│   └── views/          # Separate views for each endpoint
-│       ├── register.py
-│       ├── verify.py
-│       ├── login.py
-│       ├── logout.py
-│       └── resend_otp.py
-├── utils/
-│   ├── otp.py         # OTP generation & validation
-│   └── email.py       # Email sending
-├── serializer/        # Data validation
-├── models.py
-├── tasks.py           # Celery async tasks
-└── admin.py           # Django admin config
+Register ──► OTP emailed ──► Verify OTP ──► User created ──► Login ──► Session (Redis)
+                 ▲                │
+                 └── Resend OTP ◄─┘ (if expired / not received)
 ```
 
-## � API Endpoints
+## 🔌 API Endpoints
 
-### 1. Register
-```
-POST /api/register/
+Base URL: `http://localhost:8000/api/`
+
+| Method | Endpoint           | Description                                  |
+|--------|--------------------|----------------------------------------------|
+| POST   | `/api/register/`   | Start registration and send OTP to email     |
+| POST   | `/api/verify/`     | Verify OTP and create the user               |
+| POST   | `/api/resend-otp/` | Send a new OTP for a pending registration    |
+| POST   | `/api/login/`      | Log in with email and password (session)     |
+| POST   | `/api/logout/`     | Log out and clear the session                |
+| —      | `/admin/`          | Django admin panel                           |
+
+### `POST /api/register/`
+
+```json
 {
-  "email": "user@example.com",
   "name": "John Doe",
-  "password": "password123"
+  "email": "user@example.com",
+  "password": "strongpassword"
 }
 ```
-- Validates input
-- Generates OTP
-- Sends OTP via email
-- Stores user data in Redis (10 min expiry)
-- User not created until verified
 
-### 2. Verify OTP
-```
-POST /api/verify/
+- Password must be at least 8 characters.
+- Returns `201` — `"OTP sent. Please verify your email"`.
+- Returns `400` if the user already exists or input is invalid.
+- Throttled to **5 requests/hour** per client.
+- Pending registration data expires in **10 minutes**.
+
+### `POST /api/verify/`
+
+```json
 {
   "email": "user@example.com",
-  "otp": "1234"
+  "otp": "123456"
 }
 ```
-- Validates OTP
-- Creates user in database
-- Cleans up temporary data
 
-### 3. Login
-```
-POST /api/login/
-{
-  "email": "user@example.com",
-  "password": "password123"
-}
-```
-- Validates credentials
-- Creates session
+- Returns `201` with `user_id` and `email` on success.
+- Returns `400` if the OTP is invalid/expired or registration data is missing.
+- Returns `429` after **5 failed attempts**.
 
-### 4. Logout
-```
-POST /api/logout/
-```
+### `POST /api/resend-otp/`
 
-### 5. Resend OTP
-```
-POST /api/resend-otp/
+```json
 {
   "email": "user@example.com"
 }
 ```
-- Rate limited (3 attempts per 5 min)
+
+- Works only while a registration is pending.
+- **30-second** cooldown between requests (`429`).
+- Maximum **3 resends** per 10 minutes (`429`).
+
+### `POST /api/login/`
+
+```json
+{
+  "email": "user@example.com",
+  "password": "strongpassword"
+}
+```
+
+- Returns `200` — `"Login successful"` and creates a session.
+- Returns `404` if the user is not found, `400` on wrong password.
+
+### `POST /api/logout/`
+
+No body. Clears the current session.
+
+## 🔐 Security details
+
+| Feature              | Value                                    |
+|----------------------|------------------------------------------|
+| OTP format           | 6 digits, generated with `secrets`       |
+| OTP lifetime         | 2 minutes                                |
+| Max verify attempts  | 5 per OTP window                         |
+| Resend cooldown      | 30 seconds                               |
+| Max resends          | 3 per 10 minutes                         |
+| Register throttle    | 5 per hour                               |
+| Global anon throttle | 100 per day                              |
+| Password storage     | Hashed with Django `make_password()`     |
+| Email delivery       | Async Celery task, 3 retries (30s delay) |
+
+## 🛠 Tech Stack
+
+- **Python 3.13**
+- **Django 6** + **Django REST Framework**
+- **PostgreSQL 14** — main database
+- **Redis 8** — OTP storage, cache, sessions, Celery broker/result backend
+- **Celery** — asynchronous email sending
+- **SMTP (Gmail)** — email delivery
+- **Docker** & **Docker Compose**, **Makefile** helpers
+
+## 📁 Project Structure
+
+```
+.
+├── config/                 # Django project (settings, urls, celery)
+├── src/apps/Users/
+│   ├── api/
+│   │   ├── urls.py
+│   │   └── views/          # register, verify, login, logout, resend_otp
+│   ├── serializer/         # Input validation
+│   ├── utils/
+│   │   ├── otp.py          # OTP generation, limits, Redis helpers
+│   │   └── email.py        # Email sending
+│   ├── models.py           # User model
+│   ├── redis_client.py     # Redis connection
+│   └── tasks.py            # Celery tasks
+├── Dockerfile
+├── docker-compose.yml
+├── Makefile
+└── requirements.txt
+```
+
+## ⚙️ Configuration
+
+The app reads its configuration from a `.env` file in the project root. Required variables (fill in your own values — **never commit real secrets**):
+
+| Variable               | Description                                   |
+|------------------------|-----------------------------------------------|
+| `SECRET_KEY`           | Django secret key                             |
+| `DEBUG`                | `True` / `False`                              |
+| `ALLOWED_HOSTS`        | Comma-separated hosts, e.g. `localhost,127.0.0.1` |
+| `EMAIL_HOST_USER`      | SMTP sender email                             |
+| `EMAIL_HOST_PASSWORD`  | SMTP app password                             |
+| `REDIS_HOST`           | Redis host (`localhost`, or `redis` in Docker) |
+| `REDIS_PORT`           | Redis port (default `6379`)                   |
+| `REDIS_DB`             | Redis DB index (default `0`)                  |
+| `DATABASES_ENGINE`     | e.g. `django.db.backends.postgresql`          |
+| `DATABASES_NAME`       | Database name                                 |
+| `DATABASES_USER`       | Database user                                 |
+| `DATABASES_PASSWORD`   | Database password                             |
+| `DATABASES_HOST`       | Database host (`localhost`, or `postgres` in Docker) |
+| `DATABASES_PORT`       | Database port (default `5432`)                |
+
+## 🚀 Installation & Running
+
+### Option 1: Docker (recommended)
+
+```bash
+git clone https://github.com/faxriddinprof/OTP-Authentication-API.git
+cd OTP-Authentication-API
+
+# Create .env with the variables listed above
+
+make build      # docker compose build
+make up         # start postgres, redis, web, celery
+```
+
+The API will be available at `http://localhost:8000/`. Migrations run automatically on start.
+
+Useful commands:
+
+```bash
+make up-d             # run in background
+make logs             # follow all logs
+make createsuperuser  # create an admin user
+make test             # run tests
+make down             # stop services
+```
+
+### Option 2: Local
+
+Requirements: Python 3.13, PostgreSQL and Redis running locally.
+
+```bash
+git clone https://github.com/faxriddinprof/OTP-Authentication-API.git
+cd OTP-Authentication-API
+
+python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+
+# Create .env with the variables listed above
+
+python manage.py migrate
+python manage.py runserver
+```
+
+In a second terminal, start the Celery worker (needed for sending emails):
+
+```bash
+celery -A config worker -l info
+```
 
 ## 🗄️ Data Model
 
 ```python
 class User(models.Model):
-    id          (auto)
-    name        CharField(max_length=255)
-    email       EmailField(unique=True)
-    password    CharField(max_length=255)
-    tg_id       CharField(nullable=True)
+    name     = CharField(max_length=255)
+    email    = EmailField(unique=True)
+    password = CharField(max_length=255)   # hashed
+    tg_id    = CharField(unique=True, null=True, blank=True)
 ```
-
-## 🔐 Key Implementation Details
-
-- **Password Security**: Passwords hashed using Django's `make_password()`
-- **OTP Expiration**: 2 minutes, stored in Redis
-- **Session Storage**: Redis-backed sessions
-- **Email Delivery**: Asynchronous via Celery
-- **Rate Limiting**: Max 3 OTP resends per 5 minutes
-- **Validation**: Input validation on all endpoints
-- **Error Handling**: Comprehensive error responses with status codes
-
-## 🚀 Installation
-
-```bash
-git clone <repo>
-cd OTP-Authentication-API
-
-python3 -m venv venv
-source venv/bin/activate
-
-pip install -r requirements.txt
-
-# Configure environment
-cp .env.example .env
-# Add EMAIL_HOST_USER and EMAIL_HOST_PASSWORD
-
-# Start Redis
-redis-server
-
-# Run migrations
-python3 manage.py migrate
-
-# Start server
-python3 manage.py runserver
-```
-
-## ⚙️ Configuration
-
-Create `.env` file:
-```
-EMAIL_HOST_USER=your-email@gmail.com
-EMAIL_HOST_PASSWORD=your-app-password
-```
-
-Redis configuration in `config/settings.py`:
-- Cache: `redis://127.0.0.1:6379/1`
-- Celery: `redis://127.0.0.1:6379/0`
-- Sessions: Redis-backed
-
-## 📝 Django Admin
-
-Customized admin interface at `/admin/users/user/`:
-- List view with email, name, telegram ID
-- Searchable by name, email, telegram ID
-- Grouped fieldsets (Personal, Security, Telegram)
-- Password field collapsible
-
-## � Authentication Flow
-
-```
-Register → OTP Sent → Verify OTP → User Created → Login → Session
-```
-
-1. User registers with email and password
-2. OTP generated and sent via email
-3. User verifies OTP
-4. User created in database only after successful verification
-5. User logs in with email and password
-6. Session stored in Redis
